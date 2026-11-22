@@ -2,6 +2,10 @@ import { create } from "zustand"
 import { openUrl } from "@tauri-apps/plugin-opener"
 import { chatgptCancelSignIn, chatgptSignIn, chatgptSignOut, chatgptStatus, type ChatgptAccount } from "@/lib/chatgpt"
 import { useAgentRuntimeStore } from "@/stores/agent-runtime-store"
+import { readUiPreference, saveUiPreference } from "@/lib/ui-preferences"
+import { useBackgroundMemoryStore } from "./background-memory-store"
+
+export const DEFAULT_CODEX_MODEL = "gpt-6-luna"
 
 interface ChatgptLogin { id: string; url: string; expiresAt: number }
 interface ChatgptState {
@@ -10,6 +14,8 @@ interface ChatgptState {
   login: ChatgptLogin | null
   busy: boolean
   error: string | null
+  model: string
+  setModel: (model: string) => void
   check: (workspace: string) => Promise<void>
   signIn: (workspace: string) => Promise<void>
   openSignInPage: () => Promise<void>
@@ -30,6 +36,13 @@ function poll(workspace: string) {
 
 export const useChatgptStore = create<ChatgptState>((set, get) => ({
   workspace: null, account: null, login: null, busy: false, error: null,
+  model: readUiPreference<string>("codex-chat-model", DEFAULT_CODEX_MODEL) || DEFAULT_CODEX_MODEL,
+  setModel: (model) => {
+    const value = model.trim()
+    if (!value || value.length > 100) throw new Error("Enter a Codex model ID.")
+    saveUiPreference("codex-chat-model", value)
+    set({ model: value })
+  },
   check: async (workspace) => {
     if (checkingWorkspace === workspace || get().busy) return
     if (get().workspace !== workspace) {
@@ -46,7 +59,10 @@ export const useChatgptStore = create<ChatgptState>((set, get) => ({
       if (status.account) {
         stopPolling()
         set({ account: status.account, login: null, error: null })
-        if (login) useAgentRuntimeStore.getState().setRuntime("chatgpt")
+        if (login) {
+          useAgentRuntimeStore.getState().setRuntime("chatgpt")
+          void useBackgroundMemoryStore.getState().ensure(workspace)
+        }
       } else if (login) {
         if (status.login?.success === false || !status.login || status.login.loginId !== login.id || Date.now() >= login.expiresAt) {
           stopPolling()

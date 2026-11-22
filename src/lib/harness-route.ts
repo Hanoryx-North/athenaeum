@@ -20,7 +20,9 @@ export type HarnessRouteResult =
 export const SETTINGS_KEY_ENV = "ATHENAEUM_LLM_API_KEY"
 /** The route a custom endpoint is registered under in the runtime. */
 export const SETTINGS_ROUTE_ID = "athenaeum-settings"
-export const CHATGPT_ROUTE: HarnessRoute = { provider: "athenaeum-chatgpt", model: "chatgpt-default" }
+export function codexRoute(model: string): HarnessRoute {
+  return { provider: "athenaeum-chatgpt", model }
+}
 
 const CATALOG_PROVIDERS: Partial<Record<LlmConfig["provider"], string>> = {
   openai: "openai",
@@ -126,7 +128,7 @@ export function nativeRouteFor(config: LlmConfig): HarnessRouteResult {
       return { ok: false, reason: "Athenaeum Agent supports OpenAI, Anthropic, Ollama and compatible custom APIs. Choose one in Settings, or select the optional Harness runtime." }
   }
   if (!["ollama", "custom"].includes(config.provider) && !config.apiKey.trim()) {
-    return { ok: false, reason: "Add the provider API key in Settings to use chat." }
+    return { ok: false, reason: "API key missing. Add one in API providers or connect Codex to use your ChatGPT account." }
   }
   return { ok: true, route: withKey({ provider: "athenaeum-native", model,
     ...(config.apiKey.trim() ? { apiKeyEnv: SETTINGS_KEY_ENV } : {}), piProvider: { baseURL, api } }, config.apiKey) }

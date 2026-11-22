@@ -328,7 +328,7 @@ function normalizeApiConfig(value: object): ApiConfig {
 const GENERAL_CONFIG_KEY = "generalConfig"
 
 export const DEFAULT_GENERAL_CONFIG: GeneralConfig = {
-  autostart: false,
+  autostart: true,
   closeBehavior: "minimize",
 }
 

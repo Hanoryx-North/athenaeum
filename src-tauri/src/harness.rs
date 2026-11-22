@@ -93,21 +93,11 @@ pub struct HarnessChatState {
     runtime: StdMutex<Option<Arc<HarnessRuntime>>>,
 }
 
-/// Independent transport so background capture cannot interrupt chat or login.
-#[derive(Default)]
-pub struct BackgroundMemoryState(HarnessChatState);
-
 /// Authentication must survive foreground provider checks and route changes.
 #[derive(Default)]
 pub struct ChatgptAccountState(HarnessChatState);
 
 impl ChatgptAccountState {
-    pub fn shutdown(&self) {
-        self.0.shutdown();
-    }
-}
-
-impl BackgroundMemoryState {
     pub fn shutdown(&self) {
         self.0.shutdown();
     }
@@ -213,9 +203,7 @@ impl HarnessRuntime {
         identity: String,
     ) -> Result<Self, String> {
         let mut command = if route.is_some_and(|route| {
-            route.provider == "athenaeum-native"
-                || route.provider == "athenaeum-chatgpt"
-                || route.provider == "athenaeum-memory"
+            route.provider == "athenaeum-native" || route.provider == "athenaeum-chatgpt"
         }) {
             native_command(app, &workspace, route)?
         } else {
@@ -580,6 +568,114 @@ pub(crate) fn native_agent_binary() -> Result<PathBuf, String> {
     ).map_err(str::to_string)
 }
 
+fn memory_command(action: &str) -> Result<Command, String> {
+    let prefix = default_prefix()?;
+    let binary = native_agent_binary()?;
+    let node = node_binary(&prefix)?;
+    let source = binary
+        .extension()
+        .is_some_and(|ext| ext == "mjs" || ext == "js");
+    let mut command = Command::new(if source { &node } else { &binary });
+    if source {
+        command.arg(&binary);
+    }
+    command.arg(action).env("ATHENAEUM_NODE", &node);
+    if let Some(cli) = crate::cli_tools::locate_cli() {
+        command.env("ATHENAEUM_BIN", cli);
+    }
+    if let Ok(codex) = codex_binary() {
+        command.env("ATHENAEUM_CODEX_BIN", codex);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    Ok(command)
+}
+
+pub(crate) fn run_memory_service() -> Result<(), String> {
+    loop {
+        let status = memory_command("memory-daemon")?
+            .stdin(Stdio::null())
+            .status()
+            .map_err(|error| format!("Could not start background memory: {error}"))?;
+        if status.success() {
+            return Ok(());
+        }
+        eprintln!("[memory] Memory worker exited with {status}. Retrying.");
+        thread::sleep(Duration::from_secs(5));
+    }
+}
+
+pub(crate) fn start_memory_service() {
+    thread::spawn(|| {
+        let result = (|| {
+            let mut command = Command::new(env::current_exe()?);
+            command
+                .arg("--background-memory")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                command.process_group(0);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                command.creation_flags(0x08000200);
+            }
+            command.status()
+        })();
+        if let Err(error) = result {
+            eprintln!("[memory] {error}");
+        }
+    });
+}
+
+fn send_memory_request(input: Value) -> Result<Value, String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut starting = false;
+    loop {
+        let mut child = memory_command("memory-request")?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("Could not reach background memory: {error}"))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or("Could not open memory request input.")?;
+        let input_result = stdin.write_all(input.to_string().as_bytes());
+        drop(stdin);
+        let output = child
+            .wait_with_output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            input_result.map_err(|error| error.to_string())?;
+            return serde_json::from_slice(&output.stdout)
+                .map_err(|_| "Invalid memory service response.".into());
+        }
+        if output.status.code() != Some(75) {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                "Could not start background memory. Check the Codex and Athenaeum installations."
+                    .into(),
+            );
+        }
+        if !starting {
+            start_memory_service();
+            starting = true;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 fn native_command(
     app: &AppHandle,
     workspace: &Path,
@@ -593,34 +689,6 @@ fn native_command(
         native_agent_binary()?
     };
     let node = node_binary(&prefix)?;
-    if route.is_some_and(|route| route.provider == "athenaeum-memory") {
-        let source = binary
-            .extension()
-            .is_some_and(|extension| extension == "mjs" || extension == "js");
-        let mut command = Command::new(if source { &node } else { &binary });
-        if source {
-            command.arg(&binary);
-        }
-        command
-            .arg("memory-server")
-            .current_dir(workspace)
-            .env("ATHENAEUM_NODE", &node)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(cli) = crate::cli_tools::locate_cli() {
-            command.env("ATHENAEUM_BIN", cli);
-        }
-        if let Ok(codex) = codex_binary() {
-            command.env("ATHENAEUM_CODEX_BIN", codex);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x08000000);
-        }
-        return Ok(command);
-    }
     let source_driver =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/native-agent-driver.mjs");
     let driver = if cfg!(debug_assertions) && source_driver.is_file() {
@@ -643,6 +711,9 @@ fn native_command(
         .stderr(Stdio::piped());
     if chatgpt {
         command.env("ATHENAEUM_CHATGPT_MODE", "1");
+        if let Some(route) = route {
+            command.env("ATHENAEUM_CODEX_MODEL", &route.model);
+        }
         command.env_remove("OPENAI_API_KEY");
         command.env_remove("ATHENAEUM_LLM_API_KEY");
         let source_bundle = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -993,36 +1064,24 @@ pub async fn harness_check(
 /// Background work stays in the owned runtime. This command only relays JSON.
 #[tauri::command]
 pub async fn background_memory(
-    app: AppHandle,
-    state: State<'_, BackgroundMemoryState>,
     project_path: String,
     action: String,
     settings: Option<Value>,
     thread_id: Option<String>,
     document: Option<Value>,
+    limit: Option<usize>,
 ) -> Result<Value, String> {
-    if !["status", "configure", "run", "restart", "stop", "ingest"].contains(&action.as_str()) {
-        return Err("Choose status, configure, run, restart, stop or ingest.".into());
+    if !["status", "ensure", "configure", "run", "ingest", "activity"].contains(&action.as_str()) {
+        return Err("Choose status, ensure, configure, run, ingest or activity.".into());
     }
-    if action == "stop" {
-        state.shutdown();
-        return Ok(json!({ "stopped": true }));
-    }
-    if action == "restart" {
-        state.shutdown();
-    }
-    let route = HarnessRoute {
-        provider: "athenaeum-memory".into(),
-        model: "background-memory".into(),
-        api_key: None,
-        api_key_env: None,
-        pi_provider: None,
-    };
-    let runtime = state
-        .0
-        .runtime_for(&app, Path::new(&project_path), Some(&route))?;
-    let response = runtime.request(json!({ "type": "memory", "requestId": runtime.next_request_id("memory"), "action": if action == "restart" { "status" } else { &action }, "settings": settings, "threadId": thread_id, "document": document })).await?;
-    Ok(response.get("result").cloned().unwrap_or(Value::Null))
+    tauri::async_runtime::spawn_blocking(move || {
+        send_memory_request(json!({
+            "action": action, "projectPath": project_path, "settings": settings,
+            "threadId": thread_id, "document": document, "limit": limit,
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// ChatGPT authentication stays in the official runtime; the UI receives account metadata only.

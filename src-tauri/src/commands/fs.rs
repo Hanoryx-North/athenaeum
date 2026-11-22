@@ -1641,20 +1641,25 @@ pub async fn list_directory(
     path: String,
     include_hidden: Option<bool>,
     max_depth: Option<usize>,
+    missing_ok: Option<bool>,
 ) -> Result<Vec<FileNode>, String> {
     let include_hidden = include_hidden.unwrap_or(false);
     let max_depth = max_depth.unwrap_or(30).clamp(1, 30);
     tauri::async_runtime::spawn_blocking(move || {
         run_guarded("list_directory", || {
             let p = Path::new(&path);
-            if !p.exists() {
-                return Err(format!("Path does not exist: '{}'", path));
+            match fs::metadata(p) {
+                Ok(metadata) if metadata.is_dir() => build_tree(p, 0, max_depth, include_hidden),
+                Ok(_) => Err(format!("Path is not a directory: '{path}'")),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    if missing_ok.unwrap_or(false) {
+                        Ok(vec![])
+                    } else {
+                        Err(format!("Path does not exist: '{path}'"))
+                    }
+                }
+                Err(error) => Err(format!("Failed to open directory '{path}': {error}")),
             }
-            if !p.is_dir() {
-                return Err(format!("Path is not a directory: '{}'", path));
-            }
-            let nodes = build_tree(p, 0, max_depth, include_hidden)?;
-            Ok(nodes)
         })
     })
     .await

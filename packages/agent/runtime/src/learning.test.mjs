@@ -138,16 +138,60 @@ test('learning refuses stale excerpts, private files, unobserved sources and gen
   })
 })
 
-test('unavailable proposal capability and turns without source observations spend no model usage', async (t) => {
-  for (const mode of ['missing-tools', 'no-source']) await t.test(mode, async (subtest) => {
+test('unavailable proposal capability and turns without usable input spend no model usage', async (t) => {
+  for (const mode of ['missing-tools', 'no-request', 'sensitive-request']) await t.test(mode, async (subtest) => {
     const f = await fixture(subtest, [candidate()], { tools: mode !== 'missing-tools' })
-    if (mode === 'no-source') f.session.history = f.session.history.filter((item) => item.role)
+    if (mode === 'no-request') f.session.history = [f.session.history.at(-1)]
+    if (mode === 'sensitive-request') f.session.history = [
+      { role: 'user', content: [{ type: 'input_text', text: 'api_key = sk-testcredentialvalue123456789' }] },
+    ]
     await enqueueLearning(f.home, f.session, f.config)
     const worker = new LearningWorker(f.home, f.config)
     await worker.wake(); await worker.close()
     assert.equal(f.requests.length, 0)
+    assert.deepEqual(await f.calls(), [])
     assert.equal((await learningStatus(f.home)).jobs[0].status, mode === 'missing-tools' ? 'failed' : 'completed')
   })
+})
+
+test('a Codex design correction becomes a scoped preference without source files or saved wording', async (t) => {
+  const first = 'Please use glass for the workout app navigation from now on.'
+  const correction = 'One more thing: stop adding the day of the week above the activity totals.'
+  const preference = { type: 'rule', scope: 'project', stages: ['design', 'coding'],
+    title: 'Keep workout navigation in glass', summary: 'Use a glass treatment on navigation and omit decorative calendar labels above activity totals.',
+    content: 'Reserve calendar labels for history views where the date identifies data.', evidence: [{ source: 'user_request' }] }
+  const f = await fixture(t, (request) => {
+    const input = JSON.parse(request.input[0].content)
+    assert.deepEqual(input.userRequest, { id: 'user_request', text: `${first}\n${correction}` })
+    assert.deepEqual(input.sourceObservations, [])
+    return [preference, { ...candidate(), evidence: [{ source: 'user_request' }] }]
+  })
+  f.session.source = 'codex'
+  f.session.history = [first, correction].map(text => ({ role: 'user', content: [{ type: 'input_text', text }] }))
+  f.config.memoryContext = { project: 'Different Athenaeum project' }
+  await enqueueLearning(f.home, f.session, f.config)
+  const worker = new LearningWorker(f.home, f.config)
+  await worker.wake(); await worker.close()
+  const calls = await f.calls()
+  assert.deepEqual(calls.map(call => call.name), ['wiki_search', 'wiki_search', 'wiki_create', 'wiki_attach_evidence'])
+  assert.deepEqual(calls[2].arguments.applicability, { core: true, projects: [f.session.root], technologies: [], stages: ['design', 'coding'] })
+  assert.equal(calls[2].arguments.scope, 'project')
+  assert.equal(calls[3].arguments.kind, 'user_statement')
+  assert.ok(!('excerpt' in calls[3].arguments))
+  const [name] = await readdir(join(f.home, 'memory-jobs'))
+  const saved = await readFile(join(f.home, 'memory-jobs', name), 'utf8')
+  assert.ok(!saved.includes(first) && !saved.includes(correction))
+  assert.deepEqual((await learningStatus(f.home)).jobs[0].proposed, ['node_proposed'])
+})
+
+test('a one-off request with no durable lesson leaves no proposal', async (t) => {
+  const f = await fixture(t, [])
+  f.session.history = [{ role: 'user', content: [{ type: 'input_text', text: 'What is the version number?' }] }]
+  await enqueueLearning(f.home, f.session, f.config)
+  const worker = new LearningWorker(f.home, f.config)
+  await worker.wake(); await worker.close()
+  assert.deepEqual((await f.calls()).map(call => call.name), ['wiki_search'])
+  assert.equal((await learningStatus(f.home)).jobs[0].outcome, 'no_candidates')
 })
 
 test('concurrent workers spend only one extraction request and release ownership after shutdown', async (t) => {

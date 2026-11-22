@@ -6,12 +6,13 @@ import { stat } from 'node:fs/promises'
 import { agentHome, loadConfig, sessionFile } from './config.mjs'
 import { inspectSession, openSession, runTurn } from './agent.mjs'
 import { learningStatus, LearningWorker } from './learning.mjs'
-import { memoryServer } from './memory-service.mjs'
+import { MemoryService, memoryServer } from './memory-service.mjs'
+import { memoryActivity, readMemoryFrame, requestMemory, serveMemory } from './memory-daemon.mjs'
 
 const send = (value) => process.stdout.write(JSON.stringify(value) + '\n')
 const argv = process.argv.slice(2)
 function help() {
-  process.stdout.write(`athenaeum-agent — Athenaeum's coding assistant\n\nUsage: athenaeum-agent [exec|app-server|inspect|memory] [options] [task]\n  -C, --cwd PATH   Selected project directory\n  --session ID     Resume a saved conversation in that directory\n  inspect          Read saved context and memory diagnostics without a model call\n  memory           List background learning job diagnostics without transcripts\n  --json           Emit structured activity in headless mode\n  --yes            Explicitly approve local commands, file edits and MCP calls\n  --ephemeral      Do not persist this headless conversation\n  --help           Show help\n\nConfigure a model and API endpoint in ~/.athenaeum-agent/config.json or Settings.\nCommands run with your privileges. There is no operating-system sandbox.\n`)
+  process.stdout.write(`athenaeum-agent — Athenaeum's coding assistant\n\nUsage: athenaeum-agent [exec|app-server|inspect|memory] [options] [task]\n  -C, --cwd PATH   Selected project directory\n  --session ID     Resume a saved conversation in that directory\n  inspect          Read saved context and memory diagnostics without a model call\n  memory           List background learning jobs\n  memory activity [LIMIT]  Show recent background operations and model requests\n  --json           Emit structured activity in headless mode\n  --yes            Explicitly approve local commands, file edits and MCP calls\n  --ephemeral      Do not persist this headless conversation\n  --help           Show help\n\nConfigure a model and API endpoint in ~/.athenaeum-agent/config.json or Settings.\nCommands run with your privileges. There is no operating-system sandbox.\n`)
 }
 if (argv.includes('--help') || argv.includes('-h')) { help(); process.exit(0) }
 if (argv.includes('--version')) { process.stdout.write('athenaeum-agent 0.1.0\n'); process.exit(0) }
@@ -101,7 +102,24 @@ async function server(home, config) {
   })
 }
 async function main() {
-  const home = await agentHome(), config = await loadConfig(home)
+  const home = await agentHome()
+  if (argv[0] === 'memory-daemon') {
+    const service = new MemoryService(home)
+    service.persistent = true
+    await serveMemory(home, service)
+    return
+  }
+  if (argv[0] === 'memory-request') {
+    const input = await readMemoryFrame(process.stdin)
+    try { send(await requestMemory(home, input)) }
+    catch (error) {
+      if (error.code !== 'MEMORY_OFFLINE') throw error
+      process.exitCode = 75
+    }
+    return
+  }
+  if (argv[0] === 'memory' && argv[1] === 'activity') { send(await memoryActivity(home, argv[2] === undefined ? 50 : Number(argv[2]))); return }
+  const config = await loadConfig(home)
   if (argv[0] === 'memory-server') { await memoryServer(home); return }
   if (argv[0] === 'app-server') { await server(home, config); return }
   if (argv[0] === 'memory' && argv.length === 1) { send(await learningStatus(home)); return }

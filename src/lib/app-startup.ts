@@ -33,7 +33,8 @@ async function hydrateGeneral() {
   const results = await Promise.allSettled([
     invoke("set_close_behavior", { value: config.closeBehavior }),
     (async () => {
-      if (await isEnabled() !== config.autostart) await (config.autostart ? enable() : disable())
+      if (config.autostart) await enable()
+      else if (await isEnabled()) await disable()
     })(),
   ])
   for (const result of results) if (result.status === "rejected") console.warn("Could not apply startup preference:", result.reason)

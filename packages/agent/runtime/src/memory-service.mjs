@@ -5,6 +5,9 @@ import { createInterface } from 'node:readline'
 import { atomicJson, loadConfig, sessionFile } from './config.mjs'
 import { CodexConnection, codexCommand } from './codex.mjs'
 import { enqueueLearning, enqueueText, learningEnabled, memoryModelConfigured, learningStatus, LearningWorker } from './learning.mjs'
+import { memoryActivity, recordMemoryActivity } from './memory-daemon.mjs'
+
+const DEFAULT_MODEL = 'gpt-6-luna'
 
 export function codexHistory(turn) {
   const records = []
@@ -44,6 +47,9 @@ export class MemoryService {
   async start() {
     this.config = await loadConfig(this.home)
     this.worker = new LearningWorker(this.home, this.config)
+    if (this.persistent && this.config.backgroundMemory?.wikiRoot) {
+      await this.ensure(this.config.backgroundMemory.wikiRoot)
+    }
     this.timer = setInterval(() => { void this.run() }, 15000).unref()
     void this.run()
   }
@@ -62,7 +68,7 @@ export class MemoryService {
     const backgroundMemory = { enabled: settings.enabled, includeCodex: settings.includeCodex, model: settings.model.trim(), wikiRoot, backend: 'chatgpt',
       enabledAt: resumed ? new Date().toISOString() : previous?.enabledAt || new Date().toISOString() }
     // Validate account/model before enabling paid background work. Never substitute a model.
-    if (backgroundMemory.enabled) {
+    if (backgroundMemory.enabled && previous?.model !== backgroundMemory.model && backgroundMemory.model !== DEFAULT_MODEL) {
       const connection = await this.connection()
       const models = await connection.request('model/list', { limit: 100 }, this.controller.signal)
       if (!models.data?.some((model) => model.model === backgroundMemory.model || model.id === backgroundMemory.model)) throw new Error('The selected background model is unavailable on your ChatGPT connection.')
@@ -73,11 +79,13 @@ export class MemoryService {
     this.config = await loadConfig(this.home)
     this.worker = new LearningWorker(this.home, this.config)
     this.error = null
+    if (this.persistent) await recordMemoryActivity(this.home, 'memory.configured', { model: backgroundMemory.model, enabled: backgroundMemory.enabled })
     void this.run()
     return this.status()
   }
   async connection() {
     if (!this.codex || this.codex.closed) {
+      if (this.persistent) await recordMemoryActivity(this.home, 'codex.start', { command: 'codex app-server' })
       this.codex = new CodexConnection(codexCommand(), this.home)
       try { await this.codex.initialize(this.controller.signal) }
       catch (error) { await this.codex.close(); throw error }
@@ -115,6 +123,9 @@ export class MemoryService {
         await atomicJson(sessionFile(this.home, id), { id, root, history: [] })
         const queued = await enqueueLearning(this.home, { id, root, history, source: 'codex' }, this.config)
         if (queued.status === 'queue_full') break
+        if (this.persistent && queued.status === 'queued') {
+          await recordMemoryActivity(this.home, 'codex.turn_queued', { jobId: queued.jobId, model: settings.model })
+        }
         seen.add(turn.id)
       }
       ledger.seen[thread.id] = [...seen].slice(-32)
@@ -129,7 +140,20 @@ export class MemoryService {
       try {
         if (learningEnabled(this.config) && (this.config.backgroundMemory.includeCodex || threadId)) {
           try { await this.collect(threadId) }
-          catch { this.error = 'Background memory could not read Codex sessions. Queued work is still processed; check your ChatGPT connection.' }
+          catch (error) {
+            const needsSignIn = error.code === 'CHATGPT_SIGN_IN'
+            this.error = needsSignIn
+              ? error.message
+              : 'Could not read Codex sessions. Check the Codex connection.'
+            if (this.persistent && this.lastCollectionError !== this.error) {
+              await recordMemoryActivity(this.home, 'codex.read_failed', { message: this.error })
+            }
+            if (needsSignIn) {
+              this.lastCollectionError = this.error
+              return
+            }
+          }
+          this.lastCollectionError = this.error
         }
         await this.worker.wake()
         this.lastRunAt = new Date().toISOString()
@@ -139,11 +163,39 @@ export class MemoryService {
     return this.running
   }
   async status() {
-    const settings = this.config.backgroundMemory || { enabled: false, includeCodex: false, model: 'gpt-6-luna' }
+    const settings = this.config.backgroundMemory || { enabled: false, includeCodex: true, model: DEFAULT_MODEL }
+    const { jobs } = await learningStatus(this.home)
     return { settings, active: learningEnabled(this.config), state: this.state, error: this.error,
-      knowledgeCli: process.env.ATHENAEUM_BIN || 'wiki', lastRunAt: this.lastRunAt || null, ...await learningStatus(this.home) }
+      knowledgeCli: process.env.ATHENAEUM_BIN || 'wiki', lastRunAt: this.lastRunAt || null,
+      pending: jobs.filter(job => job.status === 'pending').length, jobs: jobs.slice(0, 50) }
   }
   async close() { clearInterval(this.timer); this.controller.abort(); await this.worker.close(); await this.codex?.close(); await this.running }
+
+  async ensure(workspace) {
+    const previous = this.config.backgroundMemory
+    if (!previous?.wikiRoot || !previous.enabled || !previous.includeCodex || previous.backend !== 'chatgpt') {
+      await this.configure({ enabled: true, includeCodex: true, model: previous?.model || DEFAULT_MODEL,
+        wikiRoot: previous?.wikiRoot || workspace })
+    }
+  }
+
+  async handle(request) {
+    if (request.action === 'ingest') {
+      const result = await enqueueText(this.home, request.document, this.config)
+      if (this.persistent && result.status === 'queued') {
+        await recordMemoryActivity(this.home, 'text.queued', { jobId: result.jobId, model: this.config.backgroundMemory.model })
+      }
+      void this.run()
+      return result
+    }
+    if (request.action === 'activity') return memoryActivity(this.home, request.limit ?? undefined)
+    if (request.action === 'ensure') await this.ensure(request.projectPath)
+    else if (request.action === 'configure') await this.configure(this.persistent
+      ? { ...request.settings, enabled: true, includeCodex: true } : request.settings)
+    else if (request.action === 'run') await this.run(request.threadId)
+    else if (request.action !== 'status') throw new Error('Choose status, configure, run, ingest or activity.')
+    return this.status()
+  }
 }
 
 export async function memoryServer(home) {
@@ -160,15 +212,7 @@ export async function memoryServer(home) {
       try {
         if (request.type === 'shutdown') { input.close(); return }
         if (request.type !== 'memory') throw new Error('Unsupported memory operation.')
-        if (request.action === 'ingest') {
-          const result = await enqueueText(home, request.document, service.config)
-          void service.run()
-          send({ kind: 'result', requestId: request.requestId, result }); return
-        }
-        if (request.action === 'configure') await service.configure(request.settings)
-        else if (request.action === 'run') { await service.run(request.threadId) }
-        else if (request.action !== 'status') throw new Error('Choose configure, status or run.')
-        send({ kind: 'result', requestId: request.requestId, result: await service.status() })
+        send({ kind: 'result', requestId: request.requestId, result: await service.handle(request) })
       } catch (error) { send({ kind: 'error', requestId: request.requestId, message: error.message }) }
     })
   })

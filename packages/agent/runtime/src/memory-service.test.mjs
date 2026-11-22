@@ -3,8 +3,13 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { MemoryService, codexHistory } from './memory-service.mjs'
 import { learningStatus } from './learning.mjs'
+import { requestMemory } from './memory-daemon.mjs'
 
 test('Codex history includes successful file observations and final text, with bounded tool output', () => {
   const history = codexHistory({ items: [
@@ -50,6 +55,31 @@ test('session collection failure does not block queued intake and remains visibl
   service.worker = { wake: async () => { processed++ } }
   await service.run()
   assert.equal(processed, 1)
-  assert.match(service.error, /could not read Codex sessions/)
+  assert.match(service.error, /could not read Codex sessions/i)
   assert.doesNotMatch(service.error, /Private transport detail/)
+})
+
+test('the headless service keeps serving independent clients and starts only one collector', async (t) => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'athenaeum-memory-service-')))
+  const start = () => spawn(process.execPath, [fileURLToPath(new URL('./cli.mjs', import.meta.url)), 'memory-daemon'],
+    { env: { ...process.env, ATHENAEUM_AGENT_HOME: home }, stdio: 'ignore' })
+  const service = start()
+  const stopped = once(service, 'exit')
+  t.after(async () => {
+    service.kill()
+    await stopped
+    await rm(home, { recursive: true, force: true })
+  })
+  let status
+  for (let attempt = 0; attempt < 80; attempt++) {
+    try { status = await requestMemory(home, { action: 'status' }); break }
+    catch (error) {
+      if (error.code !== 'MEMORY_OFFLINE') throw error
+      await delay(25)
+    }
+  }
+  assert.equal(status?.settings.model, 'gpt-6-luna')
+  assert.equal((await once(start(), 'exit'))[0], 0)
+  const activities = await requestMemory(home, { action: 'activity', limit: 2 })
+  assert.deepEqual(activities.map(event => event.operation), ['service.started'])
 })

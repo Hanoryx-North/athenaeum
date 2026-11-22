@@ -503,16 +503,16 @@
       "general": {
         "title": "General",
         "description": "Startup and window behavior for the desktop app.",
-        "autostart": "Launch at system startup",
-        "autostartHint": "Starts Athenaeum automatically after you sign in to this computer.",
+        "autostart": "Start background memory at sign-in",
+        "autostartHint": "Runs without opening a window.",
         "closeBehavior": "When closing the window",
         "closeBehaviorHint": "This setting applies when you click the title-bar close button. The tray menu can still quit the app directly.",
         "closeAsk": "Ask every time",
-        "closeAskHint": "Show a confirmation. Cancel hides the window and keeps background features running.",
+        "closeAskHint": "Choose whether to quit or hide the window.",
         "closeMinimize": "Hide window",
         "closeMinimizeHint": "Keep Athenaeum running in the background when the window closes. On macOS this matches the normal red close button behavior. If a Linux tray is unavailable, the window is minimized instead of hidden.",
         "closeExit": "Quit app",
-        "closeExitHint": "Exit Athenaeum immediately when the window closes."
+        "closeExitHint": "Close the desktop. Background memory keeps running."
       },
       "skills": {
         "title": "Skills",
@@ -535,8 +535,8 @@
         "taskRouting": {
           "chat": "Chat model",
           "ingest": "Ingest model",
-          "activeDefault": "Use active model",
-          "hint": "Choose separate models for interactive chat and document ingest. The active model remains the fallback."
+          "activeDefault": "Use default API provider",
+          "hint": "Applies to API chat and file ingest."
         },
       "projectOverride": {
           "enabled": "Use a project-specific model",

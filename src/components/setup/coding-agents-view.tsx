@@ -3,8 +3,6 @@ import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useSetupStore } from "@/stores/setup-store"
 import { normalizePath } from "@/lib/path-utils"
-import { useAgentRuntimeStore } from "@/stores/agent-runtime-store"
-import { openConnectors } from "@/stores/connectors-store"
 import { ChatgptConnection } from "./chatgpt-connection"
 import { BackgroundMemory } from "./background-memory"
 
@@ -42,16 +40,7 @@ function ProjectAgents({ workspace }: { workspace: string }) {
 
   return <div className="space-y-8">
     <ChatgptConnection workspace={workspace} />
-    <section className="space-y-3 border-t pt-6" aria-label="Model API">
-      <h2 className="text-lg font-medium">Model API</h2>
-      <div className="flex flex-wrap gap-3">
-        <Button variant="outline" onClick={() => openConnectors("model")}>Configure model</Button>
-        <Button variant="ghost" onClick={() => {
-          useAgentRuntimeStore.getState().setRuntime("native")
-          useWikiStore.getState().setActiveView("chat")
-        }}>Use configured model</Button>
-      </div>
-    </section>
+    <BackgroundMemory workspace={workspace} />
     <details className="border-t pt-6">
       <summary className="cursor-pointer text-sm font-medium">External agents</summary>
       <ul className="mt-4 divide-y">
@@ -64,10 +53,6 @@ function ProjectAgents({ workspace }: { workspace: string }) {
         })}
       </ul>
       {(connectionError || error) && <p role="alert" className="mt-3 text-sm text-destructive">{connectionError || error}</p>}
-    </details>
-    <details className="border-t pt-6">
-      <summary className="cursor-pointer text-sm font-medium">Background memory</summary>
-      <div className="mt-4"><BackgroundMemory workspace={workspace} /></div>
     </details>
   </div>
 }

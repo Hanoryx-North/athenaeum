@@ -268,11 +268,7 @@ class NativeAgent(unittest.TestCase):
         self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
         candidate = {"type": "procedure", "title": "Preserve command failures during validation",
             "summary": "Check every pipeline stage so a successful display command cannot conceal a failed compiler.",
-            "lesson": {"recommendation": "Preserve failing exit codes through command pipelines.",
-                "rationale": "A successful output filter can hide the compiler's failure.",
-                "whenToUse": "When writing shell-based validation or agent tooling.",
-                "validation": "Reproduce a failing first stage followed by a successful output filter.",
-                "limits": "This is reference advice; it has not been verified in this project."},
+            "content": "Preserve failing exit codes through command pipelines. A successful output filter can hide the compiler failure.",
             "evidence": [{"source": "text_1_1"}]}
         requests = []
         server = self.scripted_provider([{"type": "message", "role": "assistant", "content": [
@@ -309,6 +305,7 @@ class NativeAgent(unittest.TestCase):
             if status["jobs"][0]["status"] == "pending":
                 status = request("run")
             self.assertEqual(status["jobs"][0]["status"], "completed", status)
+            self.assertEqual(status["jobs"][0]["outcome"], "proposed", status)
             self.assertFalse(status["active"])
             self.assertEqual([item["model"] for item in requests], ["memory-model"])
             proposals = subprocess.run([str(wiki), "-C", str(self.workspace), "proposals", "--json"],
@@ -317,7 +314,7 @@ class NativeAgent(unittest.TestCase):
             findings = json.loads(proposals.stdout)
             self.assertEqual(len(findings), 1)
             self.assertEqual(findings[0]["node"]["scope"], "universal")
-            self.assertIn("## Why it matters", findings[0]["node"]["content"])
+            self.assertEqual(findings[0]["node"]["content"], candidate["content"])
             self.assertNotIn("Sources:", findings[0]["node"]["content"])
             self.assertEqual(list((self.workspace / "wiki").rglob("*.md")), [])
             saved_job = json.loads(next((self.home / "memory-jobs").glob("*.json")).read_text(encoding="utf-8"))

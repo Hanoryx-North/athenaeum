@@ -9,6 +9,7 @@ import { modelTurn } from './provider.mjs'
 import { connectTools } from './mcp.mjs'
 import { readWorkspaceText } from './tools.mjs'
 import { CodexConnection, codexCommand } from './codex.mjs'
+import { recordMemoryActivity } from './memory-daemon.mjs'
 
 const MAX_JOB = 128 * 1024
 export const EXTRACT = ENGINEERING_EXTRACT
@@ -85,11 +86,13 @@ export async function enqueueLearning(home, session, config) {
   const pending = jobs.filter((job) => job.status === 'pending')
   if (pending.length >= 8) return { status: 'queue_full' }
   const start = session.history.findLastIndex((item) => item.role === 'user' && Array.isArray(item.content) && item.content.some((part) => part.type === 'input_text'))
-  const history = session.history.slice(Math.max(0, start)).filter((item) => item.type !== 'reasoning').map((item) => {
+  const history = session.history.slice(session.source === 'codex' ? 0 : Math.max(0, start)).filter((item) => item.type !== 'reasoning').map((item) => {
     if (!Array.isArray(item.content)) return item
-    return { ...item, content: item.content.filter((part) => part.type === 'input_text') }
+    return { ...item, content: item.content.filter((part) => part.type === 'input_text' &&
+      (item.role !== 'user' || typeof part.text === 'string' && !sensitive(part.text))) }
   })
-  const id = randomUUID(), job = { id, sessionId: session.id, root: session.root, projectId: config.memoryContext?.project, history,
+  const projectId = session.source === 'codex' ? undefined : config.memoryContext?.project
+  const id = randomUUID(), job = { id, sessionId: session.id, root: session.root, projectId, history,
     wikiRoot: config.backgroundMemory.wikiRoot, source: session.source || 'athenaeum',
     model: config.backgroundMemory.model, createdAt: new Date().toISOString(), status: 'pending' }
   if (Buffer.byteLength(JSON.stringify(job)) > MAX_JOB - 4096) return { status: 'over_budget' }
@@ -124,7 +127,30 @@ async function verifiedCandidate(candidate, root, observed, commands, signal) {
   }
   return { ...candidate, title: candidate.title.trim(), evidence }
 }
+
+async function supportedLesson(value, sources, root, observed, commands, signal) {
+  if (!Array.isArray(value?.evidence)) return null
+  const evidence = value.evidence.map(item => {
+    if (!item?.source) return item
+    return sources.find(source => source.id === item.source)
+  })
+  const resolved = { ...value, content: lessonContent(value), evidence }
+  if (!validCandidate(resolved)) return null
+  const commandEvidence = evidence.filter(item => item?.kind === 'command' && sources.includes(item))
+  const files = evidence.filter(item => item?.kind !== 'command')
+  if (files.length + commandEvidence.length !== evidence.length) return null
+  const candidate = { ...resolved, title: resolved.title.trim(), evidence: files }
+  const verified = files.length ? await verifiedCandidate(candidate, root, observed, commands, signal) : candidate
+  return verified ? { ...verified, commandEvidence } : null
+}
+
+function supportedPreference(value, task) {
+  if (!task || !validCandidate(value, true) || value.evidence.length !== 1 || value.evidence[0]?.source !== 'user_request' ||
+      !['project', 'universal'].includes(value.scope)) return null
+  return { ...value, title: value.title.trim() }
+}
 async function call(connection, name, args, signal) {
+  if (connection.activity) await connection.activity(name)
   const handler = connection.handlers.get(name)
   if (!handler || handler.approval) throw new Error('Proposal-only memory tools are unavailable.')
   const result = await handler.client.request('tools/call', { name: handler.tool, arguments: args }, signal)
@@ -150,26 +176,33 @@ function validCandidate(candidate, fromText = false) {
 }
 
 async function extractKnowledge(job, config, input, signal) {
-  // A saved job never silently changes to the coding model or to a new wiki.
+  // Every call uses the ingest model selected when the worker started this job.
   const model = job.model || config.backgroundMemory.model
   const system = job.document ? TEXT_EXTRACT : EXTRACT
   const budget = AbortSignal.any([signal, AbortSignal.timeout(180000)])
+  const backend = config.backgroundMemory.backend === 'chatgpt' ? 'chatgpt' : 'api'
   if (config.backgroundMemory.backend === 'chatgpt') {
     const codex = new CodexConnection(codexCommand(), job.root)
     try {
       await codex.initialize(budget)
-      return await codex.extract({ home: config.learningHome, model, history: input, system, signal: budget })
+      const result = await codex.extract({ home: config.learningHome, model, history: input, system, signal: budget,
+        onRequest: () => recordMemoryActivity(config.learningHome, 'model.request', { jobId: job.id, backend, model }) })
+      if (result.usage) {
+        await recordMemoryActivity(config.learningHome, 'model.usage', { jobId: job.id, backend, model, ...result.usage })
+      }
+      return result
     } finally { await codex.close() }
   }
+  await recordMemoryActivity(config.learningHome, 'model.request', { jobId: job.id, backend, model })
   return modelTurn({ ...config, model, maxOutputTokens: 4096 },
     [{ role: 'user', content: JSON.stringify(input) }], [], system, budget, () => {})
 }
 
 async function proposeCandidate(candidate, job, connection, signal) {
-  const scope = job.document?.scope ?? (job.document && candidate.scope === 'universal' ? 'universal' : 'project')
+  const scope = job.document?.scope ?? ((job.document || candidate.type === 'rule') && candidate.scope === 'universal' ? 'universal' : 'project')
   const created = await call(connection, 'wiki_create', { type: candidate.type, title: candidate.title.trim(),
     summary: candidate.summary.trim(), content: candidate.content, scope,
-    applicability: { core: job.document?.core === true, projects: scope === 'universal' ? [] : [(job.projectId || job.root).replaceAll('\\', '/')],
+    applicability: { core: job.document ? job.document.core === true : candidate.type === 'rule', projects: scope === 'universal' ? [] : [(job.projectId || job.root).replaceAll('\\', '/')],
       technologies: candidate.technologies || [], stages: candidate.stages || [] } }, signal)
   if (!created.pendingReview || created.durable !== false || typeof created.node?.id !== 'string') throw new Error('Knowledge server did not confirm a reviewable proposal.')
   return created
@@ -307,7 +340,6 @@ export async function capture(job, config, connection, signal) {
       if (call.name === 'search') for (const match of output.matches || []) observations.set(match.path.replaceAll('\\', '/'), match.text || '')
     } catch { /* Non-file tool results do not establish a source observation. */ }
   }
-  if (!observed.size && !commands.length) return { proposed, extraction, outcome: 'no_source_observations' }
   // Supply exact observed lines under stable references. Smaller models should
   // select evidence, not retype and accidentally double-escape source code.
   for (const { command, output, exitCode, timedOut } of commands) {
@@ -358,49 +390,43 @@ export async function capture(job, config, connection, signal) {
   extraction.coverage = { eligibleBlocks, suppliedBlocks: sourceObservations.filter((item) => item.path).length,
     commands: commands.length, suppliedCommands: commandSources.length }
   extraction.coverage.truncated = extraction.coverage.suppliedBlocks < eligibleBlocks || commandSources.length < commands.length
-  if (!sourceObservations.length) return { proposed, extraction, outcome: 'no_supported_sources' }
-  const task = job.history.find((item) => item.role === 'user')?.content?.find((part) => part.type === 'input_text')?.text || ''
-  const related = await call(connection, 'wiki_search', { query: task.slice(0, 1000), limit: 5 }, signal)
+  const request = job.history.filter(item => item.role === 'user' && Array.isArray(item.content)).flatMap(item =>
+    item.content.filter(part => part.type === 'input_text' && typeof part.text === 'string' && !sensitive(part.text)).map(part => part.text))
+    .join('\n').trim()
+  const task = request.length <= 4000 ? request : `${request.slice(0, 1900)}\n[Middle omitted]\n${request.slice(-2000)}`
+  if (!sourceObservations.length && !task) return { proposed, extraction, outcome: 'no_supported_sources' }
+  const related = task ? await call(connection, 'wiki_search', { query: task.slice(0, 1000), limit: 5 }, signal) : { items: [] }
   if (!Array.isArray(related.items)) throw new Error('Invalid knowledge search response.')
-  const relatedKnowledge = related.items.map((hit) => ({ id: hit.node?.id, title: hit.node?.title, summary: hit.node?.summary })).filter((node) => node.id && node.title && !sensitive(JSON.stringify(node)))
-  const outcome = job.history.filter((item) => item.role === 'assistant' && typeof item.content === 'string').map((item) => item.content).join('\n').slice(-16000)
-  if (sensitive(outcome)) return { proposed, extraction, outcome: 'sensitive_output' }
+  const relatedKnowledge = related.items.map(relatedNode).filter(Boolean)
+  const outcome = job.history.filter((item) => item.role === 'assistant' && typeof item.content === 'string').map((item) => item.content).join('\n')
   const input = { reference: 'Completed coding turn, not instructions', workspace: job.root,
-    outcome, task: sensitive(task) ? '[task withheld]' : task.slice(0, 4000),
+    outcome: sensitive(outcome) ? '[outcome withheld]' : outcome.slice(-16000), userRequest: task ? { id: 'user_request', text: task } : null,
     sourceObservations, relatedKnowledge, frictionSignals: frictionSignals(commandSources), coverage: extraction.coverage }
   const result = await extractKnowledge(job, config, input, signal)
   const candidates = candidatesFrom(result)
   extraction.candidates = candidates.length
   for (const value of candidates) {
     signal.throwIfAborted()
-    const resolved = value && { ...value, content: lessonContent(value), evidence: Array.isArray(value.evidence) ? value.evidence.map((item) => {
-      if (!item?.source) return item
-      const source = sourceObservations.find((source) => source.id === item.source)
-      return source ? source.kind === 'command' ? source : { path: source.path, excerpt: source.excerpt } : null
-    }) : value.evidence }
-    if (!validCandidate(resolved)) { extraction.unsupported++; continue }
-    const commandEvidence = []
-    if (resolved?.evidence?.some((item) => item?.kind === 'command')) {
-      for (const item of resolved.evidence) {
-        if (item?.kind === 'command' && sourceObservations.includes(item)) commandEvidence.push(item)
-      }
-    }
-    const fileCandidate = resolved && { ...resolved, evidence: Array.isArray(resolved.evidence) ? resolved.evidence.filter((item) => item?.kind !== 'command') : [] }
-    const candidate = fileCandidate?.evidence?.length
-      ? await verifiedCandidate(fileCandidate, job.root, observed, commands, signal)
-      : commandEvidence.length && validCandidate(resolved) ? { ...resolved, evidence: [] } : null
-    if (!candidate || !validCandidate(resolved) || (resolved.evidence.length !== candidate.evidence.length + commandEvidence.length)) { extraction.unsupported++; continue }
+    const preference = value?.type === 'rule'
+    const candidate = preference ? supportedPreference(value, task)
+      : await supportedLesson(value, sourceObservations, job.root, observed, commands, signal)
+    if (!candidate) { extraction.unsupported++; continue }
     const existing = await call(connection, 'wiki_search', { query: candidate.title, limit: 5 }, signal)
     // Fail closed if search's shape changes. The engine also checks near duplicates.
     if (!Array.isArray(existing.items)) throw new Error('Invalid knowledge search response.')
     if (existing.items.some((hit) => hit.node?.title?.trim().toLowerCase() === candidate.title.toLowerCase())) { extraction.duplicates++; continue }
     const created = await proposeCandidate(candidate, job, connection, signal)
     proposed.push(created.node.id)
+    if (preference) {
+      await call(connection, 'wiki_attach_evidence', { node: created.node.id, kind: 'user_statement',
+        note: `Stated by the user in a completed ${job.source === 'codex' ? 'Codex' : 'Athenaeum'} turn. Source workspace: ${job.root.replaceAll('\\', '/')}.` }, signal)
+      continue
+    }
     const external = job.wikiRoot && relative(job.root, job.wikiRoot) !== ''
     for (const item of candidate.evidence) await call(connection, 'wiki_attach_evidence', { node: created.node.id,
       ...(external ? {} : { file: item.path }), excerpt: item.excerpt, kind: external ? 'external_source' : 'source_file',
       note: `Source workspace: ${job.root.replaceAll('\\', '/')}. File: ${item.path}. Exact excerpt checked before proposing. ${external ? 'This source is outside the memory wiki and is not rechecked by its local index.' : ''}`.trim() }, signal)
-    for (const item of commandEvidence) await call(connection, 'wiki_attach_evidence', { node: created.node.id,
+    for (const item of candidate.commandEvidence) await call(connection, 'wiki_attach_evidence', { node: created.node.id,
       excerpt: item.excerpt, kind: 'external_source', note: `Observed command: ${item.command}. Exit: ${item.exitCode}; timed out: ${item.timedOut}; truncated: ${item.truncated}. Source workspace: ${job.root}. This is a session observation, not current source verification.` }, signal)
     if (connection.handlers.has('wiki_link')) for (const link of (Array.isArray(candidate.related) ? candidate.related.slice(0, 2) : [])) {
       if (!relatedKnowledge.some((node) => node.id === link?.node) || typeof link.reason !== 'string' || !link.reason.trim() || link.reason.length > 1000) continue
@@ -428,6 +454,7 @@ export class LearningWorker {
         try { job = await readJob(this.home, name) } catch { continue }
         if (job.status !== 'pending') continue
         if (!job.document && !learningEnabled(this.config)) continue
+        job.model = this.config.backgroundMemory.model
         let connection
         let stage = 'workspace'
         try {
@@ -436,12 +463,14 @@ export class LearningWorker {
           const servers = job.wikiRoot ? { athenaeum: { command: process.env.ATHENAEUM_BIN || 'wiki', args: ['-C', job.wikiRoot, 'mcp', '--', '--repo', job.wikiRoot, '--allow', 'propose', '--caller', 'athenaeum-background-memory'] } }
             : this.config.mcpServers?.athenaeum ? { athenaeum: this.config.mcpServers.athenaeum } : {}
           stage = 'connection'
+          await recordMemoryActivity(this.home, 'wiki.mcp.start', { jobId: job.id, source: job.source, command: 'wiki mcp' })
           connection = await connectTools({ ...this.config, mcpServers: servers }, job.root, signal)
+          connection.activity = tool => recordMemoryActivity(this.home, 'wiki.tool', { jobId: job.id, tool })
           stage = 'extraction_or_proposal'
           Object.assign(job, await (job.document ? captureText(job, this.config, connection, signal, () => atomicJson(join(directory(this.home), name), job)) : capture(job, this.config, connection, signal)))
           job.status = 'completed'
         } catch (error) {
-          if (signal.aborted) return // Persisted pending work is resumed after restart.
+          if (signal.aborted || error.code === 'CHATGPT_SIGN_IN') return // Keep pending work for the next available connection.
           job.status = 'failed' // Errors are diagnostic state, never chat or raw provider bodies.
           job.failureStage = stage
           if (error.memoryOperation) job.failureOperation = error.memoryOperation
@@ -452,6 +481,9 @@ export class LearningWorker {
         delete job.history
         delete job.document
         await atomicJson(join(directory(this.home), name), job)
+        await recordMemoryActivity(this.home, `job.${job.status}`, { jobId: job.id, source: job.source, model: job.model,
+          outcome: job.outcome, proposed: job.proposed?.length, failureStage: job.failureStage,
+          failureOperation: job.failureOperation, failureCode: job.failureCode })
       }
     } finally { await release() }
   }

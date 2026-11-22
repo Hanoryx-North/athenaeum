@@ -44,6 +44,7 @@ export async function writeFileAtomic(path: string, contents: string): Promise<v
 export interface ListDirectoryOptions {
   includeHidden?: boolean
   maxDepth?: number
+  missingOk?: boolean
 }
 
 // In-flight dedupe only: entries are removed when the request settles. Each
@@ -73,7 +74,7 @@ export async function listDirectory(
       : includeHiddenOrOptions
   const includeHidden = options.includeHidden ?? false
   const maxDepth = options.maxDepth
-  const requestKey = JSON.stringify([path, includeHidden, maxDepth ?? null])
+  const requestKey = JSON.stringify([path, includeHidden, maxDepth ?? null, options.missingOk ?? false])
   const pending = pendingListDirectory.get(requestKey)
   if (pending) {
     pending.shared = true
@@ -84,6 +85,7 @@ export async function listDirectory(
     path,
     includeHidden,
     maxDepth,
+    ...(options.missingOk ? { missingOk: true } : {}),
   }).finally(() => {
     pendingListDirectory.delete(requestKey)
   })

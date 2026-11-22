@@ -51,11 +51,11 @@ export function GeneralSection({ draft, setDraft }: Props) {
         />
         <div className="space-y-1">
           <span className="text-sm">
-            {t("settings.sections.general.autostart", { defaultValue: "Launch at system startup" })}
+            {t("settings.sections.general.autostart", { defaultValue: "Start background memory at sign-in" })}
           </span>
           <p className="text-xs text-muted-foreground">
             {t("settings.sections.general.autostartHint", {
-              defaultValue: "Starts Athenaeum automatically after you sign in to this computer.",
+              defaultValue: "Runs without opening a window.",
             })}
           </p>
         </div>

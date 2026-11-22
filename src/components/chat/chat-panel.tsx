@@ -11,7 +11,8 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { registerDesktopAction } from "@/lib/desktop-control"
 import { openConnectors } from "@/stores/connectors-store"
 import { resolveTaskLlmConfig } from "@/lib/llm-task-routing"
-import { CHATGPT_ROUTE, harnessRouteFor, nativeRouteFor } from "@/lib/harness-route"
+import { codexRoute, harnessRouteFor, nativeRouteFor } from "@/lib/harness-route"
+import { useChatgptStore } from "@/stores/chatgpt-store"
 import { useAgentRuntimeStore, type AgentRuntime } from "@/stores/agent-runtime-store"
 import { supportsImageInput } from "@/lib/llm-providers"
 import { executeIngestWrites } from "@/lib/ingest"
@@ -440,11 +441,12 @@ export function ChatPanel() {
   const anyTxtAvailable = hasConfiguredAnyTxt(searchApiConfig.anyTxt)
   // The chat agent follows the provider chosen in Settings for chat.
   const agentRuntime = useAgentRuntimeStore((s) => s.runtime)
+  const codexModel = useChatgptStore((s) => s.model)
   const setAgentRuntime = useAgentRuntimeStore((s) => s.setRuntime)
   const [approval, setApproval] = useState<{ id: string; title: string; detail: string } | null>(null)
   const [approvalError, setApprovalError] = useState<string | null>(null)
   const [approvalBusy, setApprovalBusy] = useState(false)
-  const chatRoute = useMemo(() => agentRuntime === "chatgpt" ? { ok: true as const, route: CHATGPT_ROUTE } : agentRuntime === "native" ? nativeRouteFor(llmConfig) : harnessRouteFor(llmConfig), [llmConfig, agentRuntime])
+  const chatRoute = useMemo(() => agentRuntime === "chatgpt" ? { ok: true as const, route: codexRoute(codexModel) } : agentRuntime === "native" ? nativeRouteFor(llmConfig) : harnessRouteFor(llmConfig), [llmConfig, agentRuntime, codexModel])
   // A new route restarts the runtime, and a restarted runtime refuses the session ids
   // the old one held, so every conversation starts afresh (carrying its history).
   const chatRouteKey = chatRoute.ok ? JSON.stringify(chatRoute.route) : ""
@@ -1069,11 +1071,10 @@ export function ChatPanel() {
                 className="max-w-48 rounded border bg-background px-2 py-1"
                 onChange={(event) => setAgentRuntime(event.target.value as AgentRuntime)}>
                 <option value="native">Athenaeum Agent</option>
-                <option value="chatgpt">ChatGPT</option>
+                <option value="chatgpt">Codex</option>
                 <option value="harness">Harness (advanced)</option>
               </select>
             </label>
-            {agentRuntime === "native" && <span className="text-muted-foreground">Uses Athenaeum Agent’s model configuration or your OpenAI API settings.</span>}
             <span className="flex min-w-0 items-center gap-1.5" title={project?.path ?? t("chat.agent.noWorkspace")}>
               <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
               <span className="truncate font-medium">{project?.path ?? t("chat.agent.noWorkspace")}</span>
@@ -1101,10 +1102,10 @@ export function ChatPanel() {
               <MessageSquare className="mx-auto mb-3 h-8 w-8 opacity-30" />
               {mode === "chat" && harnessStatus.state === "offline" ? <>
                 <h2 className="font-medium text-foreground">Chat is not ready</h2>
-                <p className="text-sm">In-app chat needs its own model and agent runtime. You can keep using your connected coding agent with wiki memory.</p>
+                <p className="text-sm">{harnessStatus.message}</p>
                 <div className="flex flex-wrap justify-center gap-2">
-                  <Button variant="outline" onClick={() => openConnectors("agents")}>Coding agents</Button>
-                  <Button variant="ghost" onClick={() => openConnectors("model")}>AI model settings</Button>
+                  <Button variant="outline" onClick={() => openConnectors("agents")}>Open Codex settings</Button>
+                  <Button variant="ghost" onClick={() => openConnectors("model")}>API providers</Button>
                 </div>
               </> : <>
               <p className="text-sm">{t("chat.startNewConversation")}</p>

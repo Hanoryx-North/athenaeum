@@ -80,21 +80,31 @@ export function SourcesView() {
     return () => clearTimeout(t)
   }, [pendingDeletePath])
 
-  const loadSources = useCallback(async () => {
+  const sourceLoad = useRef(0)
+  const loadSources = useCallback(async (rescan = false) => {
     if (!project) return
+    const version = ++sourceLoad.current
     const pp = normalizePath(project.path)
-    try {
-      const tree = await listDirectory(`${pp}/raw/sources`, true)
-      setSources(filterRawSourceTree(tree))
-      setRefreshError(null)
-    } catch (err) {
-      setRefreshError(String(err))
-      setSources([])
+    let error: string | null = null
+    if (rescan) {
+      try {
+        await rescanProjectFileSync(project, useWikiStore.getState().sourceWatchConfig)
+      } catch (cause) {
+        error = String(cause)
+      }
     }
+    try {
+      const tree = await listDirectory(`${pp}/raw/sources`, { includeHidden: true, missingOk: true })
+      if (version === sourceLoad.current) setSources(filterRawSourceTree(tree))
+    } catch (err) {
+      error = String(err)
+    }
+    if (version === sourceLoad.current) setRefreshError(error)
   }, [project])
 
   useEffect(() => {
     loadSources()
+    return () => { sourceLoad.current++ }
   }, [loadSources, dataVersion])
 
   useEffect(() => {
@@ -151,13 +161,8 @@ export function SourcesView() {
     if (!project || refreshing) return
     setRefreshing(true)
     try {
-      await rescanProjectFileSync(project, useWikiStore.getState().sourceWatchConfig)
-      setRefreshError(null)
-    } catch (err) {
-      console.warn("[sources] failed to rescan project files:", err)
-      setRefreshError(String(err))
+      await loadSources(true)
     } finally {
-      await loadSources()
       setRefreshing(false)
     }
   }

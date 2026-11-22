@@ -525,8 +525,8 @@
       "general": {
         "title": "Generale",
         "description": "Comportamento all'avvio e gestione della finestra dell'app desktop.",
-        "autostart": "Avvia all'accensione del sistema",
-        "autostartHint": "Avvia Athenaeum automaticamente dopo l'accesso a questo computer.",
+        "autostart": "Avvia la memoria in background all'accesso",
+        "autostartHint": "Funziona senza aprire una finestra.",
         "closeBehavior": "Alla chiusura della finestra",
         "closeBehaviorHint": "Questa impostazione vale quando clicchi il pulsante di chiusura nella barra del titolo. Dal menu nell'area di notifica puoi comunque uscire dall'app.",
         "closeAsk": "Chiedi ogni volta",

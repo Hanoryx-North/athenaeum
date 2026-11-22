@@ -645,7 +645,7 @@ export const useWikiStore = create<WikiState>((set) => ({
   },
 
   generalConfig: {
-    autostart: false,
+    autostart: true,
     closeBehavior: "minimize",
   },
 

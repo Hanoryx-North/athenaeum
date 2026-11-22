@@ -241,7 +241,7 @@ export function createMcpServer(config: IntegrationConfig): McpServer {
       inputSchema: {
         repository,
         task: taskText.describe('What you are about to do, in a sentence.'),
-        selection: recallSelection.optional().describe('Match core and task memories by exact project identity, technology and stage. Unknown selectors exclude restricted memories.'),
+        selection: recallSelection.optional().describe('Set project to the source workspace’s absolute path (or its configured project identity), even when the wiki is elsewhere. Supply the current stage and known technologies to recall scoped preferences.'),
         seeds: z.array(nodeRef).min(1).max(10).optional().describe('Node ids or exact titles to start from; omit to let the engine search for seeds.'),
         depth: z.number().int().min(0).max(4).optional().describe('How far to walk from the seeds (0-4, engine default 2).'),
         maxNodes: z.number().int().min(1).max(100).optional().describe('Cap the brief at this many nodes (1-100).'),
@@ -370,7 +370,7 @@ export function createMcpServer(config: IntegrationConfig): McpServer {
         title: 'Propose a knowledge node',
         description:
           'Propose a knowledge node: a fact, decision, rule, gotcha, procedure or similar, with the evidence that supports it. The proposal is attributed to this integration and starts unverified and unaccepted. ' +
-          'Record durable, checkable findings. The engine saves completed proposals automatically; this call never accepts them.',
+          'Record durable findings and explicit user preferences in your own words. The engine saves completed proposals automatically; this call never accepts them.',
         inputSchema: {
           repository,
           type: typeText.describe('Node type, e.g. decision, gotcha, rule, fact, procedure (the engine publishes the closed list).'),
@@ -422,7 +422,7 @@ export function createMcpServer(config: IntegrationConfig): McpServer {
         inputSchema: {
           repository,
           node: nodeRef.describe('Node id or exact title the evidence belongs to.'),
-          file: pathText.optional().describe('Project-relative path inside this wiki. Omit only for external_source evidence, naming its source workspace and path in note.'),
+          file: pathText.optional().describe('Project-relative path inside this wiki. For external_source or user_statement, supply provenance in note when no local file applies.'),
           symbol: typeText.optional().describe('Symbol inside that file, when the evidence is one.'),
           kind: typeText.optional().describe('Evidence kind, e.g. source_file, symbol, test, git_commit (the engine publishes the closed list).'),
           excerpt: z.string().max(20_000).optional().describe('The lines that support the claim, quoted.'),
@@ -432,7 +432,9 @@ export function createMcpServer(config: IntegrationConfig): McpServer {
       },
       async ({ repository: name, node, file, symbol, kind, excerpt, note }) =>
         safely(async () => {
-          if (!file && (kind !== 'external_source' || !note?.trim())) throw new Error('Evidence needs a local file, or external_source with a source reference in note.');
+          if (!file && (!['external_source', 'user_statement'].includes(kind ?? '') || !note?.trim())) {
+            throw new Error('Evidence needs a local file or an external_source or user_statement with provenance in note.');
+          }
           const evidence = await get(name).attachEvidence({ node, kind, ...(file ? { anchor: { file, symbol } } : {}), excerpt, note }, caller);
           return knowledge({ repository: name, trust: TRUST, evidence, ...proposal });
         }),

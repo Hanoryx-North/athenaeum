@@ -6,8 +6,8 @@ import { LlmProviderSection } from "@/components/settings/sections/llm-provider-
 import { cn } from "@/lib/utils"
 
 const PAGES: { id: ConnectorPage; label: string; icon: typeof Bot }[] = [
-  { id: "agents", label: "Coding agent", icon: PlugZap },
-  { id: "model", label: "AI model", icon: Bot },
+  { id: "agents", label: "Codex", icon: PlugZap },
+  { id: "model", label: "API providers", icon: Bot },
 ]
 
 export function ConnectorsView() {
@@ -45,7 +45,7 @@ export function ConnectorsView() {
             {page === "model" && (
               <div className="space-y-6">
                 <header>
-                  <h2 className="text-2xl font-semibold">AI model</h2>
+                  <h2 className="text-lg font-medium">API providers</h2>
                 </header>
                 <ActiveModelStatus />
                 <LlmProviderSection />

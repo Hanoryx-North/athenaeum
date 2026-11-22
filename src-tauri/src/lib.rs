@@ -81,6 +81,13 @@ fn tray_available<R: tauri::Runtime>(window: &tauri::Window<R>) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args_os().any(|arg| arg == "--background-memory") {
+        if let Err(error) = harness::run_memory_service() {
+            eprintln!("[memory] {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     apply_linux_webkit_compat_env();
 
     tauri::Builder::default()
@@ -89,7 +96,7 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None::<Vec<&str>>,
+            Some(vec!["--background-memory"]),
         ))
         // Rust-backed fetch so third-party LLM APIs that reject
         // browser-origin headers via CORS preflight (MiniMax, Volcengine
@@ -128,7 +135,7 @@ pub fn run() {
             }
             app.manage(commands::file_sync::FileSyncState::default());
             app.manage(harness::HarnessChatState::default());
-            app.manage(harness::BackgroundMemoryState::default());
+            harness::start_memory_service();
             app.manage(harness::ChatgptAccountState::default());
             app.manage(cli_tools::CliRun::default());
             app.manage(knowledge::AppState::default());
@@ -282,9 +289,7 @@ pub fn run() {
                             use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
                             let confirmed = app
                                 .dialog()
-                                .message(
-                                    "Quit Athenaeum? Choose Quit to exit. Choose Hide Window to keep background features running.",
-                                )
+                                .message("Quit Athenaeum? Background memory will keep running.")
                                 .title("Athenaeum")
                                 .buttons(MessageDialogButtons::OkCancelCustom(
                                     "Quit".to_string(),
@@ -309,9 +314,6 @@ pub fn run() {
         .run(|app, event| {
             if matches!(&event, tauri::RunEvent::Exit) {
                 if let Some(state) = app.try_state::<harness::HarnessChatState>() {
-                    state.shutdown();
-                }
-                if let Some(state) = app.try_state::<harness::BackgroundMemoryState>() {
                     state.shutdown();
                 }
                 if let Some(state) = app.try_state::<harness::ChatgptAccountState>() {
