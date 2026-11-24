@@ -29,6 +29,17 @@ different working directory. Reconnect repairs missing or outdated instructions.
 Claude Code and Cursor can also connect through the agent selector; their model
 accounts and execution remain in their own applications.
 
+## Codex source development
+
+With workspace dependencies already installed, run
+`python3 scripts/migrate-codex-memory.py` once from the source checkout. The
+migration replaces the old managed instructions and points the existing Codex
+connection at the checkout. Restart Codex and start a new thread to load the
+updated configuration. Subsequent connections load the current TypeScript
+directly. Restart the connection to pick up tool changes in a running client.
+The connector only provides silent recall. The background service saves eligible
+knowledge automatically.
+
 ## Background capture
 
 Open **Connectors → Codex** and sign in with ChatGPT. Athenaeum uses the official

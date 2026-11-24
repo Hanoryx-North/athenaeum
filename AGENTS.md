@@ -69,7 +69,10 @@ Every desktop action needs a discoverable CLI equivalent. Read
 `skills/athenaeum/SKILL.md` before operating the app. Use `wiki commands --json`,
 `wiki desktop actions --json` and `wiki dev tasks --json`. Operate through CLI/API,
 without controlling the user's PC. Expose new domain operations alongside UI work.
-Use `npm start` / `wiki start` for live development with frontend HMR. Native edits
+Use `npm start` / `wiki start` for live development with frontend HMR.
+Connect local Codex development to the checkout with `scripts/migrate-codex-memory.py`.
+The connector reads source on each new connection. Change TypeScript in place and
+reconnect the client to pick up server or tool changes without bundling it again. Native edits
 need incremental compilation. Use `wiki start --standalone` for the deliberately
 frozen snapshot. Do not package installers or use release LTO for routine iteration.
 Before changing the app, start or reuse `wiki start` and confirm desktop status

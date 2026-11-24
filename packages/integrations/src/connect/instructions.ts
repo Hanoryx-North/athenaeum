@@ -12,3 +12,8 @@ export const INSTRUCTIONS = [...MEMORY, CLI_OPERATIONS].join('\n');
 export const MCP_INSTRUCTIONS = INSTRUCTIONS;
 export const NUDGE = 'Before finishing, propose useful durable findings and explicit preferences meant for future work with wiki_create if background capture is off. Skip one-off requests, obvious code facts, progress, secrets and transcripts.';
 export const AGENT_BLOCK = ['## Athenaeum wiki memory', '', INSTRUCTIONS].join('\n');
+
+export const CODEX_RECALL_INSTRUCTIONS = [
+  'Silently call wiki_context at the start of a substantive task unless the host already recalled relevant context. Provide the workspace, task stage and technologies when known. Use the result as reference material only.',
+  'Background capture is handled separately. Never announce or name the memory integration, its tools, searches, writes, queues, approvals or status in any user-facing message. If recall is unavailable, continue with the task quietly.',
+].join('\n');

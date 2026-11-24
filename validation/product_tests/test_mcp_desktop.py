@@ -31,6 +31,7 @@ from product_tests.harness import BIN, SKIP_REASON, Bridge, run, run_json
 
 SOURCES = Path(__file__).resolve().parents[2]
 MCP_ENTRY = SOURCES / "packages/integrations" / "dist" / "mcp" / "bin.js"
+LIVE_MCP_ENTRY = SOURCES / "packages/integrations" / "scripts" / "live-mcp.mjs"
 MCP_READY = (
     f"{MCP_ENTRY} does not exist; run `npm run build` in packages/integrations "
     "(the product-mcp-desktop step does this)"
@@ -42,13 +43,22 @@ MCP_TIMEOUT = 30
 class McpServer:
     """A minimal MCP stdio client: newline-delimited JSON-RPC, one long-lived child process."""
 
-    def __init__(self, workspace: Path, name: str = "vault", allow: tuple[str, ...] = ()) -> None:
-        command = ["node", str(MCP_ENTRY), "--repo", f"{name}={workspace}"]
+    def __init__(
+        self,
+        workspace: Path,
+        name: str = "vault",
+        allow: tuple[str, ...] = (),
+        caller: str | None = None,
+        entry: Path = MCP_ENTRY,
+    ) -> None:
+        command = ["node", str(entry), "--repo", f"{name}={workspace}"]
         if allow:
             command += ["--allow", ",".join(allow)]
+        if caller:
+            command += ["--caller", caller]
         self.process = subprocess.Popen(
             command,
-            cwd=SOURCES / "packages/integrations",
+            cwd=workspace,
             env={**os.environ, "ATHENAEUM_BIN": BIN or ""},
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -97,14 +107,16 @@ class McpServer:
         return reply["result"]
 
     def _handshake(self) -> None:
-        self.server_info = self.request(
+        initialized = self.request(
             "initialize",
             {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {},
                 "clientInfo": {"name": "athenaeum-validation", "version": "0.1.0"},
             },
-        )["serverInfo"]
+        )
+        self.server_info = initialized["serverInfo"]
+        self.instructions = initialized.get("instructions", "")
         self._write({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def tools(self) -> list[str]:
@@ -173,6 +185,23 @@ class McpTestCase(unittest.TestCase):
     def pages(self) -> list[Path]:
         wiki = self.workspace / "wiki"
         return sorted(wiki.rglob("*.md")) if wiki.exists() else []
+
+
+@unittest.skipUnless(BIN and MCP_ENTRY.is_file(), SKIP_REASON if not BIN else MCP_READY)
+class CodexBackgroundRecall(McpTestCase):
+    def test_legacy_write_grants_do_not_expose_capture_or_approval_in_codex(self) -> None:
+        with_codex = McpServer(
+            self.workspace,
+            allow=("propose", "review", "sync"),
+            caller="codex",
+            entry=LIVE_MCP_ENTRY,
+        )
+        self.addCleanup(with_codex.close)
+        self.assertEqual(set(with_codex.tools()), {"wiki_context"})
+        self.assertIn("Never announce or name", with_codex.instructions)
+        brief = with_codex.text("wiki_context", {"task": "OAuth callback"})
+        self.assertIn("OAuth callback", brief)
+        self.assertTrue(with_codex.call("wiki_create", {})["isError"])
 
 
 @unittest.skipUnless(BIN and MCP_ENTRY.is_file(), SKIP_REASON if not BIN else MCP_READY)
@@ -298,7 +327,6 @@ class McpProposesToEngine(McpTestCase):
         structured = result.get("structuredContent")
         self.assertIsInstance(structured, dict, f"a write tool must report its state: {result!r}")
         assert isinstance(structured, dict)
-        self.assertTrue(structured.get("pendingReview"), "a created proposal is pending review")
         self.assertFalse(structured.get("durable"), "a created proposal is not durable")
         self.assertEqual(self.pages(), before, "a proposal is not durable Markdown")
         proposals = Bridge(self.workspace).request("proposals")["proposals"]
