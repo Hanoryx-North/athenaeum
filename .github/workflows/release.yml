@@ -1,22 +1,10 @@
 name: Release
 
-# Every push to main that changes anything but documentation becomes a release:
-# installers for Windows, macOS and Linux, the signed update bundles the app
-# installs from, and the `athenaeum` CLI. Installed copies find it on their own.
-#
-# A manual run from any branch is a dry run: it builds and signs everything with
-# a throwaway key and keeps the bundles as workflow artifacts, but publishes
-# nothing. Tick "publish" on a manual run from main to release without a push.
-#
+# Run from main with "publish" to ship installers and signed updates.
+# Manual dry runs keep the bundles as workflow artifacts.
 # One-time setup: node scripts/release/setup-updater-key.mjs  (docs/releasing.md)
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**/*.md"
-      - "docs/**"
-      - "LICENSE"
   workflow_dispatch:
     inputs:
       publish:
@@ -29,7 +17,7 @@ on:
         default: ""
 
 # One release at a time, in order. A run queued behind another is replaced by a
-# newer one, so a burst of pushes releases the newest rather than every one.
+# newer one.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -65,13 +53,12 @@ jobs:
       - name: Work out the version and whether this run publishes
         id: v
         env:
-          EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PUBLISH_INPUT: ${{ inputs.publish }}
         run: |
           version=$(node scripts/release/release.mjs version)
           publish=false
-          if [ "$REF" = "refs/heads/main" ] && { [ "$EVENT" = "push" ] || [ "$PUBLISH_INPUT" = "true" ]; }; then
+          if [ "$REF" = "refs/heads/main" ] && [ "$PUBLISH_INPUT" = "true" ]; then
             publish=true
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
