@@ -10,15 +10,10 @@ The GitHub repository is private with no latest release. The automated workflow 
 the publication mechanism; a public download, updater deployment or other-platform build is not
 established by this local package. No repository privacy setting has been changed.
 
-## Automated publication
+## Publish a release
 
-Every push to `main` that changes more than documentation becomes a release. Nobody
-tags anything by hand. This document says what that produces, the one-time setup it
-needs, and what to do when it fails.
-
-## What a push to main does
-
-`.github/workflows/release.yml`:
+Open **Actions → Release → Run workflow**, select `main`, and enable **publish**.
+The workflow creates the release tag and runs these steps:
 
 1. **Plans** the version, runs the frontend typecheck and tests (a broken `main` must
    not ship), refuses to continue if auto-update is not set up, and opens a *draft*
@@ -91,9 +86,6 @@ not the Mac/Windows onboarding path.
 same version. For a bigger release, change `MAJOR.MINOR` in `package.json` (and the
 workspace version in `Cargo.toml`) by hand.
 
-Documentation-only pushes (`*.md`, `docs/`) do not release. Several pushes in a row release
-only the newest.
-
 ## One-time setup: the update signing key
 
 Updates are signed so that nobody who gets into GitHub's storage, or the network between
@@ -116,16 +108,14 @@ its password as the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and
 > the fix is a manual reinstall. Leak it and anyone can push code to every user. The script
 > never prints the key and never puts it in the repository.
 
-Until this is done, pushes to `main` fail at the first step with a message saying so. That
-is deliberate: a release built without the key installs fine but can never update itself,
-and the people who installed it could not be rescued.
+Publishing fails before packaging if the signing key is missing. Installed copies need
+a signed update to install it.
 
 ## Dry runs
 
 *Actions → Release → Run workflow* on any branch builds and signs everything with a
 throwaway key and keeps the bundles as workflow artifacts. It publishes nothing, so use it
-to check a change to the installers before it reaches `main`. Ticking **publish** on a run
-from `main` releases without a push.
+to check a change to the installers before it reaches `main`.
 
 To try one platform rather than all five, give **only** a target triple (for example
 `aarch64-unknown-linux-gnu`). A run that publishes always builds everything.
